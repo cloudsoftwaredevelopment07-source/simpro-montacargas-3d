@@ -1,0 +1,160 @@
+import type { MissionDefinition, PalletEntity, StorageBay } from '../types/platform';
+
+export const INITIAL_PALLETS: PalletEntity[] = [
+  {
+    id: 'PAL-01',
+    code: 'PAL-01',
+    label: 'Insumos Estándar (850 kg)',
+    weightKg: 850,
+    loadCenterM: 0.6,
+    color: '#D97706',
+    position: [-5.2, 0.0, 9.2],
+    rotationY: Math.PI / 2,
+    state: 'world',
+    placedBayId: null,
+  },
+  {
+    id: 'PAL-02',
+    code: 'PAL-02',
+    label: 'Maquinaria Media (1,450 kg)',
+    weightKg: 1450,
+    loadCenterM: 0.6,
+    color: '#0284C7',
+    position: [5.2, 0.0, 9.2],
+    rotationY: -Math.PI / 2,
+    state: 'world',
+    placedBayId: null,
+  },
+  {
+    id: 'PAL-03',
+    code: 'PAL-03',
+    label: 'SOBRECARGA · 2,750 kg (Derating)',
+    weightKg: 2750,
+    loadCenterM: 0.78,
+    color: '#DC2626',
+    isOverloadTrap: true,
+    position: [-5.2, 0.0, 12.6],
+    rotationY: Math.PI / 2,
+    state: 'world',
+    placedBayId: null,
+  },
+];
+
+export const STORAGE_BAYS: StorageBay[] = [
+  {
+    id: 'BAY-B1',
+    code: 'RACK B1',
+    label: 'Rack Izquierdo · Nivel 1 (Piso)',
+    level: 1,
+    position: [-6.8, 0.0, -5.2],
+    approachAxis: 'negX',
+    targetHeightM: 0.14,
+  },
+  {
+    id: 'BAY-B2',
+    code: 'RACK B2',
+    label: 'Rack Izquierdo · Nivel 2 (1.35 m)',
+    level: 2,
+    position: [-6.8, 1.35, -8.4],
+    approachAxis: 'negX',
+    targetHeightM: 1.4,
+  },
+  {
+    id: 'DOCK-01',
+    code: 'MUELLE 01',
+    label: 'Muelle Elevado (Fin de Rampa 10%)',
+    level: 1,
+    position: [11.5, 1.0, -10.2],
+    approachAxis: 'negZ',
+    targetHeightM: 0.16,
+  },
+];
+
+export const PRACTICE_MISSIONS: MissionDefinition[] = [
+  {
+    id: 'free-play',
+    code: 'LIBRE',
+    moduleRef: 'Laboratorio Abierto',
+    title: 'Entrenamiento Libre en Almacén Pro',
+    description:
+      'Explora libremente los racks multinivel, la rampa del 10%, el pórtico aéreo (2.60 m), el peatón, la zona húmeda y las tarimas físicas.',
+    difficulty: 'Básico',
+    requiresInspection: false,
+    steps: [
+      { id: 'free-1', label: 'Prueba conducción, cámaras [C], desplazador [Z/X] y acople [F]' },
+    ],
+  },
+  {
+    id: 'm1-safety-circuit',
+    code: 'MISIÓN 01',
+    moduleRef: 'Mód. 1, 3 y 4',
+    title: 'Protocolo Pre-Operacional, Peatón y Zona Húmeda',
+    description:
+      'Completa el Check List obligatorio, abrocha cinturón, respeta al peatón, toca claxon en el cruce, cruza la zona húmeda a ≤ 4.5 km/h y estaciona en la Zona Verde.',
+    difficulty: 'Básico',
+    requiresInspection: true,
+    steps: [
+      { id: 's-preop', label: 'Completar Check List Pre-Operacional [I]' },
+      { id: 's-belt', label: 'Abrochar cinturón de seguridad [B]' },
+      { id: 's-horn', label: 'Tocar claxon [H] al cruzar el pasillo señalizado' },
+      { id: 's-wet', label: 'Atravesar la Zona Húmeda sin exceder 4.5 km/h' },
+      { id: 's-park', label: 'Estacionar detenido en la Zona Verde con horquillas bajas' },
+    ],
+  },
+  {
+    id: 'm2-rack-stowing',
+    code: 'MISIÓN 02',
+    moduleRef: 'Mód. 2 y 5',
+    title: 'Acople de Carga y Estibado en Rack Nivel 2',
+    description:
+      'Recoge la tarima estándar PAL-01 (850 kg), transpórtala con horquillas bajas e inclinación trasera a través de la zona húmeda y estíbala en el Rack B2 (1.35 m).',
+    difficulty: 'Intermedio',
+    targetPalletId: 'PAL-01',
+    targetBayId: 'BAY-B2',
+    requiresInspection: true,
+    steps: [
+      { id: 's-prep', label: 'Aprobar Check List [I] y cinturón [B]' },
+      { id: 's-pickup', label: 'Alinear y acoplar PAL-01 (850 kg) con tecla [F]' },
+      { id: 's-transport', label: 'Cruzar hacia el Rack B2 con horquillas bajas (< 0.30 m)' },
+      { id: 's-stow', label: 'Elevar a 1.35 m y depositar PAL-01 en RACK B2 [F]' },
+    ],
+  },
+  {
+    id: 'm3-ramp-delivery',
+    code: 'MISIÓN 03',
+    moduleRef: 'Mód. 5 (Rampas)',
+    title: 'Transporte en Rampa 10% (Carga Cuesta Arriba)',
+    description:
+      'Recoge PAL-02 (1,450 kg), asciende la rampa industrial de frente SIN GIRAR en pendiente, deposita la carga en el Muelle Elevado y desciende seguro.',
+    difficulty: 'Avanzado',
+    targetPalletId: 'PAL-02',
+    targetBayId: 'DOCK-01',
+    requiresInspection: true,
+    steps: [
+      { id: 's-prep', label: 'Aprobar Check List [I] y cinturón [B]' },
+      { id: 's-pickup', label: 'Acoplar tarima PAL-02 (1,450 kg) con tecla [F]' },
+      { id: 's-ramp', label: 'Ascender rampa 10% de frente sin girar (carga cuesta arriba)' },
+      { id: 's-dock', label: 'Depositar PAL-02 en MUELLE 01 [F]' },
+    ],
+  },
+  {
+    id: 'm4-pro-certification',
+    code: 'EXAMEN 3D',
+    moduleRef: 'Mód. 7 (Sin Ayudas)',
+    title: 'Prueba Práctica Integral de Certificación Pro',
+    description:
+      'Evaluación oficial SIN guías láser, SIN triángulo 3D y SIN radar. Ejecuta inspección, estiba PAL-01 en RACK B2, entrega PAL-02 en MUELLE 01 y estaciona en Zona Verde.',
+    difficulty: 'Certificación',
+    targetPalletId: 'PAL-01',
+    targetBayId: 'BAY-B2',
+    requiresInspection: true,
+    isCertificationExam: true,
+    steps: [
+      { id: 'c-prep', label: 'Completar Check List [I] y abrochar cinturón [B]' },
+      { id: 'c-horn', label: 'Tocar claxon [H] en cruce y respetar Zona Húmeda (≤ 4.5 km/h)' },
+      { id: 'c-rack', label: 'Estibar PAL-01 (850 kg) en RACK B2 sin ayudas visuales' },
+      { id: 'c-ramp', label: 'Entregar PAL-02 (1,450 kg) en MUELLE 01 subiendo rampa recto' },
+      { id: 'c-park', label: 'Estacionar en Zona Verde con horquillas bajas (< 0.28 m)' },
+    ],
+  },
+];
