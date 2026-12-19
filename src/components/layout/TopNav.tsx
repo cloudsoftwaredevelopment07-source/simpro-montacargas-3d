@@ -36,7 +36,7 @@ export function TopNav() {
               SimPro Montacargas 3D
             </span>
             <span className="text-[10px] font-mono font-semibold uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40">
-              PRO ELITE · v4.0 FINAL
+              PRO v5.0
             </span>
           </div>
           <p className="text-[11px] text-slate-400">

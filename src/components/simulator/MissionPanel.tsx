@@ -16,6 +16,7 @@ export function MissionPanel() {
   const dismissMissionCompletedModal = usePlatformStore((s) => s.dismissMissionCompletedModal);
   const triggerResetSimulator = usePlatformStore((s) => s.triggerResetSimulator);
   const setActiveView = usePlatformStore((s) => s.setActiveView);
+  const openDebriefing = usePlatformStore((s) => s.openDebriefing);
 
   const evaluatedMissions = PRACTICE_MISSIONS.filter((m) => m.id !== 'free-play');
   const completedCount = evaluatedMissions.filter((m) => missionRecords[m.id]?.completed).length;
@@ -48,16 +49,16 @@ export function MissionPanel() {
       {/* Modal Selector de Misiones */}
       {isSelectorOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-3xl max-h-[88vh] flex flex-col rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden">
+          <div className="w-full max-w-4xl max-h-[88vh] flex flex-col rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden">
             <div className="p-5 border-b border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <Compass className="w-5 h-5 text-amber-400" />
                 <div>
                   <h2 className="text-lg font-bold text-white">
-                    Misiones Prácticas 3D y Examen de Certificación
+                    10 Misiones Progresivas 3D + Libre + Examen de Certificación
                   </h2>
                   <p className="text-xs text-slate-400">
-                    Escenarios auditados OSHA/CPE · Completa las 3 misiones o el Examen 3D para desbloquear tu Badge
+                    Centro Logístico 66×56 m · Telemetría 4 Pilares, Smart Spaghetti y Record &amp; Replay 3D ({completedCount}/{evaluatedMissions.length} aprobadas)
                   </p>
                 </div>
               </div>
@@ -128,7 +129,7 @@ export function MissionPanel() {
         </div>
       )}
 
-      {/* Modal de Misión Completada + Badge de Finalización del Simulador */}
+      {/* Modal de Misión Completada + Badge + Estudio Debriefing 4 Pilares */}
       {missionCompletedModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-lg rounded-2xl border border-emerald-500/50 bg-slate-900 p-6 text-center shadow-2xl space-y-4">
@@ -148,7 +149,7 @@ export function MissionPanel() {
               <Award className="w-5 h-5 text-amber-400" />
               <div className="text-left">
                 <div className="text-[10px] font-mono uppercase text-slate-500">
-                  Calificación Final OSHA
+                  Puntaje Compuesto 4 Pilares
                 </div>
                 <div className="text-2xl font-mono font-bold text-white">
                   {missionCompletedModal.score} / 100
@@ -160,7 +161,13 @@ export function MissionPanel() {
               <SimulatorBadge unlocked={true} metadata={badgeMeta} compact />
             )}
 
-            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                onClick={() => openDebriefing()}
+                className="px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold flex items-center gap-1.5"
+              >
+                Ver Debriefing 4 Pilares y Replay 3D
+              </button>
               <button
                 onClick={triggerResetSimulator}
                 className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white flex items-center gap-1.5"
@@ -172,7 +179,7 @@ export function MissionPanel() {
                   onClick={() => downloadBadgePng(badgeMeta)}
                   className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-1.5"
                 >
-                  <Download className="w-3.5 h-3.5" /> Descargar Badge PNG
+                  <Download className="w-3.5 h-3.5" /> Badge PNG
                 </button>
               )}
               <button
@@ -186,7 +193,7 @@ export function MissionPanel() {
                 }}
                 className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold"
               >
-                {badgeUnlocked ? 'Ir a Certificación y PDF' : 'Siguiente Misión'}
+                {badgeUnlocked ? 'Certificación y PDF' : 'Siguiente Misión'}
               </button>
             </div>
           </div>

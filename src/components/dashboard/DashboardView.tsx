@@ -83,7 +83,7 @@ export function DashboardView() {
             <div className="space-y-2">
               <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-medium">
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                Versión Final Pro Elite v4.0 · 7 Módulos CPE + Certificación PDF + Badge 3D
+                SimPro Montacargas v5 Pro · Nivel Simulador Comercial · 7 Módulos CPE + 10 Misiones 3D
               </div>
               <h1 className="text-2xl lg:text-3xl font-bold text-white tracking-tight">
                 Plataforma de Capacitación Segura en Montacargas
@@ -293,6 +293,18 @@ export function DashboardView() {
               );
             })}
           </div>
+        </div>
+
+        {/* Aviso Normativo OSHA 29 CFR 1910.178(l) */}
+        <div className="rounded-xl border border-sky-500/25 bg-slate-900/70 px-4 py-3 text-xs text-slate-300 flex items-start gap-2.5 leading-relaxed">
+          <ShieldCheck className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+          <p>
+            <strong className="text-sky-300">Alcance Normativo OSHA 29 CFR 1910.178(l):</strong>{' '}
+            SimPro Montacargas v5 Pro cubre instrucción formal y práctica virtual con telemetría
+            diagnóstica y <strong className="text-white">complementa (no sustituye legalmente)</strong>{' '}
+            la evaluación práctica presencial en el equipo real y centro de trabajo a cargo de un
+            evaluador calificado del empleador.
+          </p>
         </div>
       </div>
     </div>

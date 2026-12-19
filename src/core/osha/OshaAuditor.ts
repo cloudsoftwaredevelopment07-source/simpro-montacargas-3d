@@ -1,15 +1,145 @@
-import type { ForkliftTelemetry, OshaRuleCode, OshaViolation } from '../../types/platform';
+import type {
+  FatalErrorCode,
+  ForkliftTelemetry,
+  ImpactGBand,
+  OshaRuleCode,
+  OshaViolation,
+  SifRiskLevel,
+} from '../../types/platform';
+
+export interface DynamicAgentPose {
+  id?: string;
+  kind?: 'pedestrian' | 'ai-forklift';
+  type?: 'pedestrian' | 'ai-forklift';
+  x: number;
+  z: number;
+  vx?: number;
+  vz?: number;
+}
+
+export interface SifMetricsParams {
+  forkliftX: number;
+  forkliftZ: number;
+  forkliftYawRad: number;
+  speedMs: number;
+  surfaceMu?: number;
+  agents: DynamicAgentPose[];
+}
+
+export interface SifMetricsResult {
+  riskRadiusM: number;
+  minTtcSec: number;
+  minLateralClearanceM: number;
+  nearestDistanceM: number;
+  sifLevel: SifRiskLevel;
+  pedestrianStrike: boolean;
+}
+
+export interface ImpactGEvaluationResult {
+  band: ImpactGBand;
+  supervisorLockSec: number;
+  violation: OshaViolation | null;
+}
 
 export interface AuditContext {
   telemetry: ForkliftTelemetry;
   isOperatingHydraulics: boolean;
   inspectionCompleted: boolean;
   nowMs: number;
+  isTallLoadBlockingForwardView?: boolean;
+  dynamicAgents?: DynamicAgentPose[];
+  longitudinalAccelMs2?: number;
+  lateralAccelMs2?: number;
+  surfaceMu?: number;
+}
+
+const GRAVITY_MS2 = 9.81;
+
+const SIF_RANK: Record<SifRiskLevel, number> = {
+  NONE: 0,
+  LOW: 1,
+  MEDIUM: 2,
+  HIGH: 3,
+};
+
+/**
+ * Calcula métricas predictivas SIF (Serious Injury & Fatality) y radio dinámico
+ * Smart Spaghetti (basado en distancia física de frenado sobre μ actual) frente
+ * a peatones y tráfico móvil IA.
+ *
+ * Convención espacial del simulador 3D (Three.js right-handed):
+ * En `forkliftYawRad = 0`, el frente del montacargas apunta hacia `-Z` `(0, -1)`.
+ */
+export function computeSifMetrics(params: SifMetricsParams): SifMetricsResult {
+  const mu = Math.max(0.05, params.surfaceMu ?? 0.72);
+  const absSpeed = Math.abs(params.speedMs);
+  const sStop =
+    (params.speedMs * params.speedMs) / Math.max(0.5, 2 * 0.75 * mu * GRAVITY_MS2);
+  const riskRadiusM = 1.65 + sStop + 0.25 * absSpeed;
+
+  const forwardX = -Math.sin(params.forkliftYawRad);
+  const forwardZ = -Math.cos(params.forkliftYawRad);
+  const dirSign = params.speedMs < 0 ? -1 : 1;
+  const travelDirX = forwardX * dirSign;
+  const travelDirZ = forwardZ * dirSign;
+
+  let minTtcSec = 99;
+  let minLateralClearanceM = 99;
+  let nearestDistanceM = 99;
+  let sifLevel: SifRiskLevel = 'NONE';
+  let pedestrianStrike = false;
+
+  for (const agent of params.agents) {
+    const rx = agent.x - params.forkliftX;
+    const rz = agent.z - params.forkliftZ;
+    const distance = Math.hypot(rx, rz);
+
+    const dAhead = rx * travelDirX + rz * travelDirZ;
+    const lateralClearance = Math.abs(-rx * travelDirZ + rz * travelDirX);
+
+    const agentVx = agent.vx ?? 0;
+    const agentVz = agent.vz ?? 0;
+    const vClosing = absSpeed - (agentVx * travelDirX + agentVz * travelDirZ);
+    const ttc = vClosing > 0.15 && dAhead > 0 ? dAhead / vClosing : 99;
+
+    if (distance < nearestDistanceM) nearestDistanceM = distance;
+    if (ttc < minTtcSec) minTtcSec = ttc;
+    if (lateralClearance < minLateralClearanceM) minLateralClearanceM = lateralClearance;
+
+    let agentLevel: SifRiskLevel = 'NONE';
+    if ((ttc < 1.5 && lateralClearance < 1.0) || (distance < riskRadiusM && ttc < 1.5)) {
+      agentLevel = 'HIGH';
+    } else if (ttc < 3.0 && lateralClearance < 1.6) {
+      agentLevel = 'MEDIUM';
+    } else if (distance < riskRadiusM + 1.2) {
+      agentLevel = 'LOW';
+    }
+
+    if (SIF_RANK[agentLevel] > SIF_RANK[sifLevel]) {
+      sifLevel = agentLevel;
+    }
+
+    const agentKind = agent.kind ?? agent.type ?? 'pedestrian';
+    if (agentKind === 'pedestrian' && distance < 0.78 && absSpeed > 0.35) {
+      pedestrianStrike = true;
+      sifLevel = 'HIGH';
+    }
+  }
+
+  return {
+    riskRadiusM,
+    minTtcSec,
+    minLateralClearanceM,
+    nearestDistanceM,
+    sifLevel,
+    pedestrianStrike,
+  };
 }
 
 /**
- * Auditor Normativo OSHA 29 CFR 1910.178 & Curso CPE v3 Elite.
- * Supervisa reglas continuas y eventos discretos de impacto, altura aérea y áreas restringidas.
+ * Auditor Normativo OSHA 29 CFR 1910.178 & Estándares Comerciales v5 Pro.
+ * Supervisa reglas continuas, indicadores predictivos SIF, bandas de impacto en G
+ * con bloqueo de supervisor y fallas fatales de descalificación inmediata.
  */
 export class OshaAuditor {
   private lastTriggered = new Map<OshaRuleCode, number>();
@@ -35,7 +165,8 @@ export class OshaAuditor {
   createDiscreteViolation(
     code: 'OVERHEAD_CLEARANCE_STRIKE' | 'COLLISION_IMPACT',
     detail: string,
-    nowMs: number
+    nowMs: number,
+    worldPos?: [number, number]
   ): OshaViolation | null {
     if (!this.canEmit(code, nowMs, 3500)) return null;
     if (code === 'OVERHEAD_CLEARANCE_STRIKE') {
@@ -48,6 +179,7 @@ export class OshaAuditor {
         severity: 'critical',
         pointsDeducted: 15,
         timestamp: nowMs,
+        worldPos,
       };
     }
     return {
@@ -59,6 +191,122 @@ export class OshaAuditor {
       severity: 'critical',
       pointsDeducted: 10,
       timestamp: nowMs,
+      worldPos,
+    };
+  }
+
+  /**
+   * Clasifica impactos físicos por bandas telemétricas de fuerza G (1G / 4G / 6G)
+   * y activa bloqueo de supervisor de 6 s en colisiones severas (>= 6G).
+   */
+  evaluateImpactG(
+    gForce: number,
+    targetLabel: string,
+    nowMs: number,
+    worldPos?: [number, number]
+  ): ImpactGEvaluationResult {
+    const cleanG = Number.isFinite(gForce) ? Number(gForce.toFixed(2)) : 0;
+
+    if (cleanG >= 6.0) {
+      return {
+        band: '6G_SEVERE',
+        supervisorLockSec: 6,
+        violation: {
+          id: `IMPACT_G_BAND-6G-${nowMs}`,
+          code: 'IMPACT_G_BAND',
+          title: `Impacto Severo ${cleanG.toFixed(1)}G — Bloqueo de Supervisor`,
+          detail: `Colisión severa (${cleanG.toFixed(1)}G) contra ${targetLabel}. Tracción bloqueada por 6 s para protocolo de seguridad.`,
+          normReference: 'OSHA 1910.178(n) / Telemetría Industrial 6G',
+          severity: 'critical',
+          pointsDeducted: 20,
+          timestamp: nowMs,
+          gForce: cleanG,
+          worldPos,
+        },
+      };
+    }
+
+    if (cleanG >= 4.0) {
+      return {
+        band: '4G_MEDIUM',
+        supervisorLockSec: 0,
+        violation: {
+          id: `IMPACT_G_BAND-4G-${nowMs}`,
+          code: 'IMPACT_G_BAND',
+          title: `Impacto Estructural Medio (${cleanG.toFixed(1)}G)`,
+          detail: `Choque de energía media (${cleanG.toFixed(1)}G) contra ${targetLabel}.`,
+          normReference: 'OSHA 1910.178(n) / Telemetría Industrial 4G',
+          severity: 'critical',
+          pointsDeducted: 12,
+          timestamp: nowMs,
+          gForce: cleanG,
+          worldPos,
+        },
+      };
+    }
+
+    if (cleanG >= 1.0) {
+      return {
+        band: '1G_MINOR',
+        supervisorLockSec: 0,
+        violation: {
+          id: `IMPACT_G_BAND-1G-${nowMs}`,
+          code: 'IMPACT_G_BAND',
+          title: `Roce / Impacto Leve (${cleanG.toFixed(1)}G)`,
+          detail: `Contacto leve (${cleanG.toFixed(1)}G) detectado contra ${targetLabel}.`,
+          normReference: 'OSHA 1910.178(n) / Telemetría Industrial 1G',
+          severity: 'warning',
+          pointsDeducted: 5,
+          timestamp: nowMs,
+          gForce: cleanG,
+          worldPos,
+        },
+      };
+    }
+
+    return {
+      band: 'NONE',
+      supervisorLockSec: 0,
+      violation: null,
+    };
+  }
+
+  /**
+   * Construye violación fatal de descalificación inmediata (100 pts, isFatal: true).
+   */
+  createFatalViolation(
+    code: FatalErrorCode,
+    detail: string,
+    nowMs: number,
+    worldPos?: [number, number]
+  ): OshaViolation {
+    const meta: Record<FatalErrorCode, { title: string; norm: string }> = {
+      FATAL_OVERTURN: {
+        title: 'Falla Fatal: Volcamiento del Montacargas',
+        norm: 'OSHA 1910.178(l) — Descalificación Inmediata',
+      },
+      FATAL_DROPPED_LOAD: {
+        title: 'Falla Fatal: Caída Catastrófica de Carga',
+        norm: 'OSHA 1910.178(o)(1) — Descalificación Inmediata',
+      },
+      FATAL_PEDESTRIAN_STRIKE: {
+        title: 'Falla Fatal: Atropello de Peatón',
+        norm: 'OSHA 1910.178(n)(1) / Mandamiento #1 — Evento SIF Fatal',
+      },
+    };
+
+    const selected = meta[code];
+    return {
+      id: `${code}-${nowMs}`,
+      code,
+      title: selected.title,
+      detail,
+      normReference: selected.norm,
+      severity: 'fatal',
+      pointsDeducted: 100,
+      timestamp: nowMs,
+      isFatal: true,
+      worldPos,
     };
   }
 
@@ -67,6 +315,10 @@ export class OshaAuditor {
     const violations: OshaViolation[] = [];
     const absSpeed = Math.abs(telemetry.speedKmh);
     const isMoving = absSpeed > 0.6;
+    const currentWorldPos: [number, number] = [
+      telemetry.position[0],
+      telemetry.position[2],
+    ];
 
     const pushIfReady = (
       code: OshaRuleCode,
@@ -74,7 +326,8 @@ export class OshaAuditor {
       detail: string,
       normReference: string,
       severity: 'warning' | 'critical',
-      pointsDeducted: number
+      pointsDeducted: number,
+      extras?: { gForce?: number; ttcSec?: number }
     ) => {
       if (this.canEmit(code, nowMs)) {
         violations.push({
@@ -86,6 +339,8 @@ export class OshaAuditor {
           severity,
           pointsDeducted,
           timestamp: nowMs,
+          worldPos: currentWorldPos,
+          ...extras,
         });
       }
     };
@@ -246,6 +501,84 @@ export class OshaAuditor {
         'CPE Mód. 2 — Triángulo de Estabilidad',
         'critical',
         12
+      );
+    }
+
+    // 12. Visión frontal obstruida por carga voluminosa o elevada — OSHA 1910.178(n)(6)
+    const isObstructingForward =
+      Boolean(ctx.isTallLoadBlockingForwardView) ||
+      (telemetry.forkHeightM > 0.95 && telemetry.hasLoad);
+    if (!telemetry.reversing && telemetry.rawSpeedMs > 0.45 && isObstructingForward) {
+      pushIfReady(
+        'OBSTRUCTED_VIEW_FORWARD',
+        'Avance Frontal con Visibilidad Obstruida',
+        'Cuando la carga obstruye la visión frontal debe circular en reversa mirando en la dirección de avance.',
+        'OSHA 1910.178(n)(6)',
+        'critical',
+        12
+      );
+    }
+
+    // 13. Ingreso a tráiler sin cuñas de bloqueo o plancha niveladora — OSHA 1910.178(k)(1)/(n)(11)
+    if (
+      telemetry.inTrailerZone &&
+      (!telemetry.dockChocksPlaced || !telemetry.dockPlateDeployed)
+    ) {
+      pushIfReady(
+        'DOCK_NO_CHOCKS_OR_PLATE',
+        'Ingreso a Tráiler sin Cuñas ni Plancha Niveladora',
+        'Asegure las cuñas de ruedas y despliegue la plancha de andén antes de ingresar al remolque.',
+        'OSHA 1910.178(k)(1) / 1910.178(n)(11)',
+        'critical',
+        18
+      );
+    }
+
+    // 14. Frenado brusco o giro violento (> 0.38g)
+    const accelLong =
+      ctx.longitudinalAccelMs2 ?? telemetry.stability.longitudinalAccelMs2 ?? 0;
+    const accelLat =
+      ctx.lateralAccelMs2 ?? telemetry.stability.lateralAccelMs2 ?? 0;
+    const combinedPlanarAccelMs2 = Math.hypot(accelLong, accelLat);
+    if (combinedPlanarAccelMs2 > 0.38 * GRAVITY_MS2) {
+      const planarG = Number((combinedPlanarAccelMs2 / GRAVITY_MS2).toFixed(2));
+      pushIfReady(
+        'HARSH_BRAKING_OR_CORNERING',
+        `Maniobra Brusca (${planarG.toFixed(2)}G)`,
+        'Evite frenadas de pánico o virajes violentos que desestabilizan la tarima sobre las horquillas.',
+        'OSHA 1910.178(n)(1) / Conducción Preventiva',
+        'warning',
+        7,
+        { gForce: planarG }
+      );
+    }
+
+    // 15. Cuasi-accidente predictivo SIF de alta severidad (TTC < 1.5 s)
+    const sifFromAgents =
+      ctx.dynamicAgents && ctx.dynamicAgents.length > 0
+        ? computeSifMetrics({
+            forkliftX: telemetry.position[0],
+            forkliftZ: telemetry.position[2],
+            forkliftYawRad: telemetry.forkliftYawRad,
+            speedMs: telemetry.rawSpeedMs,
+            surfaceMu: ctx.surfaceMu ?? telemetry.surfaceFrictionMu,
+            agents: ctx.dynamicAgents,
+          })
+        : null;
+
+    const effectiveSifLevel = sifFromAgents?.sifLevel ?? telemetry.sifRiskLevel ?? 'NONE';
+    if (effectiveSifLevel === 'HIGH') {
+      const effectiveTtc = Number(
+        (sifFromAgents?.minTtcSec ?? telemetry.minTtcSec ?? 1.2).toFixed(2)
+      );
+      pushIfReady(
+        'SIF_NEAR_MISS_HIGH',
+        'Evento SIF Alto: Cuasi-Colisión Predictiva',
+        `Tiempo a colisión crítico (TTC ${effectiveTtc.toFixed(1)} s) dentro del radio dinámico de frenado.`,
+        'Indicador Predictivo SIF / OSHA 1910.178(n)',
+        'critical',
+        16,
+        { ttcSec: effectiveTtc }
       );
     }
 

@@ -2,21 +2,43 @@ import { create } from 'zustand';
 import { StabilityEngine } from '../core/stability/StabilityEngine';
 import { ProgressRepository } from '../core/persistence/ProgressRepository';
 import { soundEngine } from '../core/audio/SoundEngine';
+import { activeTelemetrySession } from '../core/telemetry/TelemetryEngine';
+import { replayRecorder } from '../core/telemetry/ReplayRecorder';
 import { INITIAL_PALLETS, PRACTICE_MISSIONS } from '../data/missions';
 import type {
+  ActiveFaultType,
   AppView,
   CameraMode,
   EquipmentPowerType,
+  FatalErrorCode,
   FinalExamRecord,
   ForkliftTelemetry,
+  MissionDefinition,
   MissionProgressRecord,
   ModuleQuizRecord,
   OperatorProfile,
   OshaViolation,
   PalletEntity,
+  ReplayPlaybackState,
+  TelemetrySessionRecord,
 } from '../types/platform';
 
-const CAMERA_ORDER: CameraMode[] = ['third-person', 'cabin', 'forks', 'top-down', 'orbit'];
+const CAMERA_ORDER: CameraMode[] = [
+  'third-person',
+  'cabin',
+  'forks',
+  'reverse',
+  'top-down',
+  'orbit',
+];
+
+const FAULT_CYCLE_ORDER: ActiveFaultType[] = [
+  'NONE',
+  'HYDRAULIC_PRESSURE_DROP',
+  'BRAKE_FADE',
+  'LOW_TIRE_PRESSURE',
+  'HIDDEN_OVERLOAD',
+];
 
 const DEFAULT_PROFILE: OperatorProfile = {
   id: 'default',
@@ -24,6 +46,15 @@ const DEFAULT_PROFILE: OperatorProfile = {
   company: 'Capacitación Profesional Empresarial (CPE)',
   operatorCode: 'SIMPRO-2026-PRO001',
   updatedAt: Date.now(),
+};
+
+const INITIAL_REPLAY_PLAYBACK: ReplayPlaybackState = {
+  isActive: false,
+  isPlaying: false,
+  speedMultiplier: 1,
+  currentTimeSec: 0,
+  durationSec: 0,
+  sessionUid: null,
 };
 
 const cloneInitialPallets = (): PalletEntity[] =>
@@ -64,7 +95,7 @@ const INITIAL_TELEMETRY: ForkliftTelemetry = {
   nearbyPalletReason: null,
   nearbyBayId: null,
   nearbyBayAligned: false,
-  position: [0, 0.05, 11.5],
+  position: [0, 0.05, 16.5],
   stability: StabilityEngine.calculate({
     truckMassKg: 3400,
     loadMassKg: 0,
@@ -74,10 +105,61 @@ const INITIAL_TELEMETRY: ForkliftTelemetry = {
     speedMs: 0,
     angularVelRadS: 0,
   }),
+  // Extensiones v5 Pro
+  surfaceType: 'dry-concrete',
+  surfaceFrictionMu: 0.72,
+  inColdStorageZone: false,
+  inTrailerZone: false,
+  inDriveInZone: false,
+  nearDockZone: false,
+  dockChocksPlaced: false,
+  dockPlateDeployed: false,
+  parkingBrakeSet: false,
+  activeAssistsEnabled: true,
+  curveAssistActive: false,
+  curveSpeedCapKmh: 14,
+  mastTransparentMode: false,
+  autoLevelActive: false,
+  quickReverseLook: false,
+  activeFault: 'NONE',
+  supervisorLockRemainingSec: 0,
+  palletSlipM: 0,
+  batteryOrFuelPercent: 100,
+  instantPowerKw: 0.18,
+  cumulativeEnergyWh: 0,
+  gamepadConnected: false,
+  gamepadId: null,
+  aiForkliftDistanceM: 99,
+  minTtcSec: 99,
+  sifRiskLevel: 'NONE',
+  tailProtrusionM: 0,
+  turningRadiusM: 0,
+  rearWheelAnglesRad: [0, 0],
+  lastStackingHorizErrorCm: null,
+  lastStackingAngularErrorDeg: null,
 };
 
+function resolveMissionDefinition(requestedId: string): MissionDefinition {
+  const exact = PRACTICE_MISSIONS.find((m) => m.id === requestedId);
+  if (exact) return exact;
+
+  if (requestedId === 'm4-pro-certification' || requestedId.includes('exam')) {
+    const cert = PRACTICE_MISSIONS.find((m) => m.isCertificationExam);
+    if (cert) return cert;
+  }
+
+  const prefixMatch = requestedId.match(/^(m\d+)-/);
+  if (prefixMatch) {
+    const prefix = `${prefixMatch[1]}-`;
+    const byPrefix = PRACTICE_MISSIONS.find((m) => m.id.startsWith(prefix));
+    if (byPrefix) return byPrefix;
+  }
+
+  return PRACTICE_MISSIONS[0];
+}
+
 function isMissionCertExam(missionId: string): boolean {
-  return Boolean(PRACTICE_MISSIONS.find((m) => m.id === missionId)?.isCertificationExam);
+  return Boolean(resolveMissionDefinition(missionId)?.isCertificationExam);
 }
 
 interface PlatformState {
@@ -99,6 +181,23 @@ interface PlatformState {
   taggedOut: boolean;
   resetSignal: number;
 
+  // Controles Comerciales y Sistemas Activos v5 Pro
+  activeAssistsEnabled: boolean;
+  mastTransparentMode: boolean;
+  parkingBrakeSet: boolean;
+  autoLevelRequested: boolean;
+  quickReverseCameraActive: boolean;
+  activeFault: ActiveFaultType;
+  dockChocksPlaced: boolean;
+  dockPlateDeployed: boolean;
+  supervisorLockUntilMs: number;
+
+  // Debriefing 4 Pilares y Record & Replay 3D (v5 Pro)
+  isDebriefingOpen: boolean;
+  currentDebriefSession: TelemetrySessionRecord | null;
+  recentTelemetrySessions: TelemetrySessionRecord[];
+  replayPlayback: ReplayPlaybackState;
+
   // Misiones y Tarimas Físicas
   activeMissionId: string;
   missionStepsDone: Record<string, boolean>;
@@ -112,7 +211,7 @@ interface PlatformState {
   violations: OshaViolation[];
   activeToastViolation: OshaViolation | null;
 
-  // Progreso y Certificación persistidos (Dexie.js v3)
+  // Progreso y Certificación persistidos (Dexie.js v4)
   completedLessonIds: string[];
   quizRecords: Record<number, ModuleQuizRecord>;
   operatorProfile: OperatorProfile;
@@ -142,6 +241,27 @@ interface PlatformState {
   setEquipmentPowerType: (type: EquipmentPowerType) => void;
   completeInspection: (taggedOut: boolean) => Promise<void>;
   triggerResetSimulator: () => void;
+
+  // Acciones v5 Pro (Asistencias, Fallas, Andén, Supervisor, Debriefing, Replay)
+  toggleMastTransparency: (force?: boolean) => void;
+  triggerAutoLevelForks: (force?: boolean) => void;
+  setQuickReverseCamera: (active: boolean) => void;
+  toggleParkingBrake: (force?: boolean) => void;
+  toggleActiveAssists: (force?: boolean) => void;
+  cycleSimulatedFault: (specificFault?: ActiveFaultType) => void;
+  resolveActiveFaultWithTagout: () => boolean;
+  toggleDockSecurement: (force?: boolean) => void;
+  triggerSupervisorLock: (durationSec?: number) => void;
+  openDebriefing: (
+    fatalOverride?: { code: FatalErrorCode; reason?: string } | FatalErrorCode | null,
+    fatalReason?: string
+  ) => Promise<void>;
+  closeDebriefing: () => void;
+  startReplay3D: (sessionUid?: string) => Promise<void>;
+  stopReplay3D: () => void;
+  setReplayPlaying: (playing: boolean) => void;
+  setReplaySpeed: (speed: 0.5 | 1 | 2) => void;
+  seekReplayTime: (timeSec: number) => void;
 
   selectMission: (missionId: string) => void;
   markMissionStep: (stepId: string) => void;
@@ -178,7 +298,22 @@ export const usePlatformStore = create<PlatformState>((set, get) => ({
   taggedOut: false,
   resetSignal: 0,
 
-  activeMissionId: 'm2-rack-stowing',
+  activeAssistsEnabled: true,
+  mastTransparentMode: false,
+  parkingBrakeSet: false,
+  autoLevelRequested: false,
+  quickReverseCameraActive: false,
+  activeFault: 'NONE',
+  dockChocksPlaced: false,
+  dockPlateDeployed: false,
+  supervisorLockUntilMs: 0,
+
+  isDebriefingOpen: false,
+  currentDebriefSession: null,
+  recentTelemetrySessions: [],
+  replayPlayback: INITIAL_REPLAY_PLAYBACK,
+
+  activeMissionId: resolveMissionDefinition('m2-rack-stowing').id,
   missionStepsDone: {},
   missionCompletedModal: null,
   missionRecords: {},
@@ -204,6 +339,7 @@ export const usePlatformStore = create<PlatformState>((set, get) => ({
         missionRecords,
         savedProfile,
         bestFinalExam,
+        recentTelemetrySessions,
       ] = await Promise.all([
         ProgressRepository.loadAllCompletedLessons(),
         ProgressRepository.loadAllQuizScores(),
@@ -211,6 +347,7 @@ export const usePlatformStore = create<PlatformState>((set, get) => ({
         ProgressRepository.loadAllMissionRecords(),
         ProgressRepository.loadOperatorProfile(),
         ProgressRepository.loadBestFinalExam(),
+        ProgressRepository.loadRecentTelemetrySessions(20),
       ]);
 
       const operatorProfile =
@@ -227,6 +364,7 @@ export const usePlatformStore = create<PlatformState>((set, get) => ({
         missionRecords,
         operatorProfile,
         bestFinalExam,
+        recentTelemetrySessions,
         isHydrated: true,
       });
     } catch {
@@ -238,7 +376,14 @@ export const usePlatformStore = create<PlatformState>((set, get) => ({
     if (view !== 'simulator') {
       soundEngine.stopContinuousLoops();
     }
-    set({ activeView: view, isPaused: false });
+    set((state) => ({
+      activeView: view,
+      isPaused: false,
+      replayPlayback:
+        view !== 'simulator'
+          ? { ...state.replayPlayback, isActive: false, isPlaying: false }
+          : state.replayPlayback,
+    }));
   },
   selectModule: (moduleId) => set({ selectedModuleId: moduleId }),
   selectLesson: (lessonId) => set({ selectedLessonId: lessonId }),
@@ -308,6 +453,7 @@ export const usePlatformStore = create<PlatformState>((set, get) => ({
       isMissionSelectorOpen: force !== undefined ? force : !state.isMissionSelectorOpen,
       isPaused: false,
       isInspectionOpen: false,
+      isDebriefingOpen: false,
     })),
 
   togglePause: (force) =>
@@ -336,7 +482,17 @@ export const usePlatformStore = create<PlatformState>((set, get) => ({
   setEquipmentPowerType: (type) => set({ equipmentPowerType: type }),
 
   completeInspection: async (taggedOut) => {
-    const equipmentType = get().equipmentPowerType;
+    const state = get();
+    const equipmentType = state.equipmentPowerType;
+
+    // Verificación LOTO/Tagout ante falla activa (ej. M10)
+    const canResolveActiveFault =
+      taggedOut === true &&
+      state.activeFault !== 'NONE' &&
+      Math.abs(state.telemetry.speedKmh) < 0.4 &&
+      state.telemetry.forkHeightM <= 0.35 &&
+      state.parkingBrakeSet;
+
     await ProgressRepository.logInspection({
       equipmentType,
       completedAt: Date.now(),
@@ -345,6 +501,40 @@ export const usePlatformStore = create<PlatformState>((set, get) => ({
       totalFaults: taggedOut ? 1 : 0,
       taggedOut,
     });
+
+    if (canResolveActiveFault) {
+      const tNow = activeTelemetrySession.getElapsedSec();
+      activeTelemetrySession.recordFaultResolved(tNow);
+      replayRecorder.addEvent({
+        tSec: tNow,
+        x: state.telemetry.position[0],
+        z: state.telemetry.position[2],
+        type: 'FAULT_RESOLVED',
+        severity: 'info',
+        label: 'Falla Bloqueada (Tagout)',
+        detail: 'Detención segura, horquillas abajo, freno aplicado y Tagout ejecutado.',
+      });
+
+      set((s) => ({
+        activeFault: 'NONE',
+        inspectionCompleted: true,
+        taggedOut: true,
+        isInspectionOpen: false,
+        telemetry: {
+          ...s.telemetry,
+          activeFault: 'NONE',
+        },
+      }));
+
+      const missionDef = resolveMissionDefinition(get().activeMissionId);
+      for (const step of missionDef.steps) {
+        if (step.id === 's-tagout' || step.id === 'm10-tagout' || step.id.endsWith('-tagout')) {
+          get().markMissionStep(step.id);
+        }
+      }
+      return;
+    }
+
     set({
       inspectionCompleted: !taggedOut,
       taggedOut,
@@ -352,15 +542,328 @@ export const usePlatformStore = create<PlatformState>((set, get) => ({
     });
   },
 
+  toggleMastTransparency: (force) =>
+    set((state) => {
+      if (isMissionCertExam(state.activeMissionId)) return state;
+      const next = force !== undefined ? force : !state.mastTransparentMode;
+      return {
+        mastTransparentMode: next,
+        telemetry: { ...state.telemetry, mastTransparentMode: next },
+      };
+    }),
+
+  triggerAutoLevelForks: (force) =>
+    set((state) => {
+      const next = force !== undefined ? force : true;
+      return {
+        autoLevelRequested: next,
+        telemetry: { ...state.telemetry, autoLevelActive: next },
+      };
+    }),
+
+  setQuickReverseCamera: (active) =>
+    set((state) => ({
+      quickReverseCameraActive: active,
+      telemetry: { ...state.telemetry, quickReverseLook: active },
+    })),
+
+  toggleParkingBrake: (force) =>
+    set((state) => {
+      const next = force !== undefined ? force : !state.parkingBrakeSet;
+      return {
+        parkingBrakeSet: next,
+        telemetry: { ...state.telemetry, parkingBrakeSet: next },
+      };
+    }),
+
+  toggleActiveAssists: (force) =>
+    set((state) => {
+      if (isMissionCertExam(state.activeMissionId)) return state;
+      const next = force !== undefined ? force : !state.activeAssistsEnabled;
+      return {
+        activeAssistsEnabled: next,
+        telemetry: { ...state.telemetry, activeAssistsEnabled: next },
+      };
+    }),
+
+  cycleSimulatedFault: (specificFault) =>
+    set((state) => {
+      const nextFault =
+        specificFault !== undefined
+          ? specificFault
+          : FAULT_CYCLE_ORDER[
+              (FAULT_CYCLE_ORDER.indexOf(state.activeFault) + 1) % FAULT_CYCLE_ORDER.length
+            ];
+      const tNow = activeTelemetrySession.getElapsedSec();
+      if (nextFault !== 'NONE') {
+        activeTelemetrySession.recordFaultInjected(tNow);
+        replayRecorder.addEvent({
+          tSec: tNow,
+          x: state.telemetry.position[0],
+          z: state.telemetry.position[2],
+          type: 'FAULT_INJECTED',
+          severity: 'warning',
+          label: `Falla: ${nextFault}`,
+          detail: 'Anomalía inyectada en sistema del montacargas.',
+        });
+      }
+      return {
+        activeFault: nextFault,
+        taggedOut: false,
+        telemetry: { ...state.telemetry, activeFault: nextFault },
+      };
+    }),
+
+  resolveActiveFaultWithTagout: () => {
+    const state = get();
+    if (
+      state.activeFault === 'NONE' ||
+      Math.abs(state.telemetry.speedKmh) >= 0.4 ||
+      state.telemetry.forkHeightM > 0.35 ||
+      !state.parkingBrakeSet
+    ) {
+      return false;
+    }
+
+    const tNow = activeTelemetrySession.getElapsedSec();
+    activeTelemetrySession.recordFaultResolved(tNow);
+    replayRecorder.addEvent({
+      tSec: tNow,
+      x: state.telemetry.position[0],
+      z: state.telemetry.position[2],
+      type: 'FAULT_RESOLVED',
+      severity: 'info',
+      label: 'Tagout Aplicado',
+      detail: 'Equipo asegurado con protocolo LOTO / Tagout.',
+    });
+
+    set((s) => ({
+      activeFault: 'NONE',
+      taggedOut: true,
+      telemetry: { ...s.telemetry, activeFault: 'NONE' },
+    }));
+
+    const missionDef = resolveMissionDefinition(get().activeMissionId);
+    for (const step of missionDef.steps) {
+      if (step.id === 's-tagout' || step.id === 'm10-tagout' || step.id.endsWith('-tagout')) {
+        get().markMissionStep(step.id);
+      }
+    }
+    return true;
+  },
+
+  toggleDockSecurement: (force) =>
+    set((state) => {
+      const next = force !== undefined ? force : !state.dockChocksPlaced;
+      activeTelemetrySession.recordDockChockCompliance(next);
+      return {
+        dockChocksPlaced: next,
+        dockPlateDeployed: next,
+        telemetry: {
+          ...state.telemetry,
+          dockChocksPlaced: next,
+          dockPlateDeployed: next,
+        },
+      };
+    }),
+
+  triggerSupervisorLock: (durationSec = 6) =>
+    set((state) => ({
+      supervisorLockUntilMs: Date.now() + durationSec * 1000,
+      telemetry: {
+        ...state.telemetry,
+        supervisorLockRemainingSec: durationSec,
+      },
+    })),
+
+  openDebriefing: async (fatalOverride, fatalReason) => {
+    const state = get();
+
+    // Si ya tenemos una sesión recién generada al completar la misión y no hay nuevo error fatal, abrirla directo
+    if (!fatalOverride && state.currentDebriefSession && state.missionCompletedModal) {
+      set({
+        isDebriefingOpen: true,
+        missionCompletedModal: null,
+        isPaused: false,
+        isInspectionOpen: false,
+        isMissionSelectorOpen: false,
+      });
+      return;
+    }
+
+    if (fatalOverride) {
+      const code: FatalErrorCode =
+        typeof fatalOverride === 'string' ? fatalOverride : fatalOverride.code;
+      const reason =
+        typeof fatalOverride === 'string'
+          ? fatalReason ?? 'Violación crítica con riesgo de fatalidad industrial.'
+          : fatalOverride.reason ??
+            fatalReason ??
+            'Violación crítica con riesgo de fatalidad industrial.';
+      activeTelemetrySession.recordFatalError(code, reason);
+      replayRecorder.addEvent({
+        tSec: activeTelemetrySession.getElapsedSec(),
+        x: state.telemetry.position[0],
+        z: state.telemetry.position[2],
+        type: 'FATAL_ERROR',
+        severity: 'fatal',
+        label: `ERROR FATAL: ${code}`,
+        detail: reason,
+      });
+    }
+
+    const missionDef = resolveMissionDefinition(state.activeMissionId);
+    const sessionUid = `simpro-v5-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+
+    const summary = activeTelemetrySession.buildSessionSummary({
+      sessionUid,
+      missionId: missionDef.id,
+      missionCode: missionDef.code,
+      missionTitle: missionDef.title,
+      operatorName: state.operatorProfile.fullName,
+      operatorCode: state.operatorProfile.operatorCode,
+      events: replayRecorder.getEvents(),
+    });
+
+    const bufferRecord = replayRecorder.exportBufferRecord(sessionUid);
+
+    set({
+      currentDebriefSession: summary,
+      isDebriefingOpen: true,
+      missionCompletedModal: null,
+      isPaused: false,
+      isInspectionOpen: false,
+      isMissionSelectorOpen: false,
+    });
+
+    try {
+      const [savedSession] = await Promise.all([
+        ProgressRepository.saveTelemetrySession(summary),
+        ProgressRepository.saveReplayBuffer(bufferRecord),
+      ]);
+      set((s) => ({
+        currentDebriefSession: savedSession,
+        recentTelemetrySessions: [savedSession, ...s.recentTelemetrySessions].slice(0, 20),
+      }));
+    } catch {
+      // Mantiene sesión en memoria si IndexedDB no está disponible
+    }
+  },
+
+  closeDebriefing: () => set({ isDebriefingOpen: false }),
+
+  startReplay3D: async (sessionUid) => {
+    const state = get();
+    const targetUid = sessionUid ?? state.currentDebriefSession?.sessionUid ?? null;
+
+    if (targetUid && (sessionUid || replayRecorder.getFrameCount() === 0)) {
+      try {
+        const storedBuffer = await ProgressRepository.loadReplayBuffer(targetUid);
+        if (storedBuffer && storedBuffer.frameCount > 0) {
+          replayRecorder.loadBufferRecord(storedBuffer);
+        }
+      } catch {
+        // Usa el buffer activo en memoria como respaldo
+      }
+    }
+
+    const durationSec = Math.max(
+      0.5,
+      replayRecorder.getDurationSec() || state.currentDebriefSession?.durationSec || 1
+    );
+
+    set({
+      isDebriefingOpen: false,
+      missionCompletedModal: null,
+      isPaused: false,
+      isInspectionOpen: false,
+      isMissionSelectorOpen: false,
+      replayPlayback: {
+        isActive: true,
+        isPlaying: true,
+        speedMultiplier: 1,
+        currentTimeSec: 0,
+        durationSec,
+        sessionUid: targetUid,
+      },
+    });
+  },
+
+  stopReplay3D: () =>
+    set((state) => ({
+      replayPlayback: {
+        ...state.replayPlayback,
+        isActive: false,
+        isPlaying: false,
+        currentTimeSec: 0,
+      },
+    })),
+
+  setReplayPlaying: (playing) =>
+    set((state) => {
+      const atEnd =
+        playing &&
+        state.replayPlayback.durationSec > 0 &&
+        state.replayPlayback.currentTimeSec >= state.replayPlayback.durationSec - 0.05;
+      return {
+        replayPlayback: {
+          ...state.replayPlayback,
+          isPlaying: playing,
+          currentTimeSec: atEnd ? 0 : state.replayPlayback.currentTimeSec,
+        },
+      };
+    }),
+
+  setReplaySpeed: (speed) =>
+    set((state) => ({
+      replayPlayback: {
+        ...state.replayPlayback,
+        speedMultiplier: speed,
+      },
+    })),
+
+  seekReplayTime: (timeSec) =>
+    set((state) => {
+      const maxDur = Math.max(0.1, state.replayPlayback.durationSec);
+      const clamped = Math.max(0, Math.min(maxDur, timeSec));
+      return {
+        replayPlayback: {
+          ...state.replayPlayback,
+          currentTimeSec: clamped,
+        },
+      };
+    }),
+
   triggerResetSimulator: () =>
     set((state) => {
-      const exam = isMissionCertExam(state.activeMissionId);
+      const missionDef = resolveMissionDefinition(state.activeMissionId);
+      const exam = Boolean(missionDef.isCertificationExam);
+      const presetFault: ActiveFaultType = missionDef.presetFault ?? 'NONE';
+
+      activeTelemetrySession.reset(missionDef.id);
+      replayRecorder.reset();
+      if (presetFault !== 'NONE') {
+        activeTelemetrySession.recordFaultInjected(0);
+      }
+
       return {
         resetSignal: state.resetSignal + 1,
         oshaScore: 100,
         activeToastViolation: null,
         taggedOut: false,
         isPaused: false,
+        isDebriefingOpen: false,
+        currentDebriefSession: null,
+        replayPlayback: INITIAL_REPLAY_PLAYBACK,
+        dockChocksPlaced: false,
+        dockPlateDeployed: false,
+        parkingBrakeSet: false,
+        autoLevelRequested: false,
+        quickReverseCameraActive: false,
+        supervisorLockUntilMs: 0,
+        activeFault: presetFault,
+        activeAssistsEnabled: exam ? false : true,
+        mastTransparentMode: exam ? false : state.mastTransparentMode,
         missionStepsDone: {},
         missionCompletedModal: null,
         showLaserGuide: exam ? false : state.showLaserGuide,
@@ -370,16 +873,40 @@ export const usePlatformStore = create<PlatformState>((set, get) => ({
         telemetry: {
           ...INITIAL_TELEMETRY,
           seatbeltFastened: exam ? false : state.telemetry.seatbeltFastened,
+          activeFault: presetFault,
+          activeAssistsEnabled: exam ? false : true,
+          mastTransparentMode: exam ? false : state.mastTransparentMode,
         },
       };
     }),
 
   selectMission: (missionId) =>
     set((state) => {
-      const exam = isMissionCertExam(missionId);
+      const missionDef = resolveMissionDefinition(missionId);
+      const exam = Boolean(missionDef.isCertificationExam);
+      const presetFault: ActiveFaultType = missionDef.presetFault ?? 'NONE';
+
+      activeTelemetrySession.reset(missionDef.id);
+      replayRecorder.reset();
+      if (presetFault !== 'NONE') {
+        activeTelemetrySession.recordFaultInjected(0);
+      }
+
       return {
-        activeMissionId: missionId,
+        activeMissionId: missionDef.id,
         isMissionSelectorOpen: false,
+        isDebriefingOpen: false,
+        currentDebriefSession: null,
+        replayPlayback: INITIAL_REPLAY_PLAYBACK,
+        dockChocksPlaced: false,
+        dockPlateDeployed: false,
+        parkingBrakeSet: false,
+        autoLevelRequested: false,
+        quickReverseCameraActive: false,
+        supervisorLockUntilMs: 0,
+        activeFault: presetFault,
+        activeAssistsEnabled: !exam,
+        mastTransparentMode: false,
         resetSignal: state.resetSignal + 1,
         oshaScore: 100,
         activeToastViolation: null,
@@ -395,6 +922,9 @@ export const usePlatformStore = create<PlatformState>((set, get) => ({
         telemetry: {
           ...INITIAL_TELEMETRY,
           seatbeltFastened: exam ? false : state.telemetry.seatbeltFastened,
+          activeFault: presetFault,
+          activeAssistsEnabled: !exam,
+          mastTransparentMode: false,
         },
       };
     }),
@@ -404,7 +934,7 @@ export const usePlatformStore = create<PlatformState>((set, get) => ({
     if (state.missionStepsDone[stepId] || state.activeMissionId === 'free-play') return;
 
     const updatedSteps = { ...state.missionStepsDone, [stepId]: true };
-    const missionDef = PRACTICE_MISSIONS.find((m) => m.id === state.activeMissionId);
+    const missionDef = resolveMissionDefinition(state.activeMissionId);
 
     const allDone =
       missionDef !== undefined &&
@@ -412,11 +942,29 @@ export const usePlatformStore = create<PlatformState>((set, get) => ({
       missionDef.steps.every((s) => updatedSteps[s.id]);
 
     if (allDone && missionDef && !state.missionCompletedModal) {
-      const finalScore = state.oshaScore;
-      ProgressRepository.saveMissionCompletion(missionDef.id, finalScore)
-        .then((record) => {
+      const sessionUid = `simpro-v5-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+      const summary = activeTelemetrySession.buildSessionSummary({
+        sessionUid,
+        missionId: missionDef.id,
+        missionCode: missionDef.code,
+        missionTitle: missionDef.title,
+        operatorName: state.operatorProfile.fullName,
+        operatorCode: state.operatorProfile.operatorCode,
+        events: replayRecorder.getEvents(),
+      });
+      const bufferRecord = replayRecorder.exportBufferRecord(sessionUid);
+      const finalScore = summary.compositeScore;
+
+      Promise.all([
+        ProgressRepository.saveMissionCompletion(missionDef.id, finalScore),
+        ProgressRepository.saveTelemetrySession(summary),
+        ProgressRepository.saveReplayBuffer(bufferRecord),
+      ])
+        .then(([missionRec, savedSession]) => {
           set((s) => ({
-            missionRecords: { ...s.missionRecords, [missionDef.id]: record },
+            missionRecords: { ...s.missionRecords, [missionDef.id]: missionRec },
+            currentDebriefSession: savedSession,
+            recentTelemetrySessions: [savedSession, ...s.recentTelemetrySessions].slice(0, 20),
           }));
         })
         .catch(() => {});
@@ -424,6 +972,7 @@ export const usePlatformStore = create<PlatformState>((set, get) => ({
       soundEngine.playSuccessChime();
       set({
         missionStepsDone: updatedSteps,
+        currentDebriefSession: summary,
         missionCompletedModal: {
           missionId: missionDef.id,
           title: missionDef.title,
@@ -451,7 +1000,7 @@ export const usePlatformStore = create<PlatformState>((set, get) => ({
         ...state.telemetry,
         hasLoad: true,
         attachedPalletId: pallet.id,
-        loadWeightKg: pallet.weightKg,
+        loadWeightKg: pallet.weightKg + (pallet.hiddenExtraMassKg ?? 0),
         loadCenterM: pallet.loadCenterM,
       },
     });
@@ -478,6 +1027,7 @@ export const usePlatformStore = create<PlatformState>((set, get) => ({
         attachedPalletId: null,
         loadWeightKg: 0,
         loadCenterM: 0.6,
+        palletSlipM: 0,
       },
     });
   },
@@ -494,7 +1044,8 @@ export const usePlatformStore = create<PlatformState>((set, get) => ({
 
     for (const v of newViolations) {
       totalDeducted += v.pointsDeducted;
-      if (v.severity === 'critical') hasCritical = true;
+      if (v.severity === 'critical' || v.severity === 'fatal') hasCritical = true;
+      activeTelemetrySession.recordViolation(v);
       ProgressRepository.logViolation(v).catch(() => {});
     }
 

@@ -17,6 +17,7 @@ export interface ControlInputState {
   brake: boolean;
   precision: boolean;
   horn: boolean;
+  quickReverse: boolean;
 }
 
 const DEFAULT_KEYS: ControlInputState = {
@@ -33,14 +34,21 @@ const DEFAULT_KEYS: ControlInputState = {
   brake: false,
   precision: false,
   horn: false,
+  quickReverse: false,
 };
 
 /**
- * Hook de entrada de teclado Elite a 60 FPS sin re-renders.
- * Incluye desplazador lateral hidráulico (Z/X) y radar táctico (V).
+ * Hook de entrada de teclado v5 Pro a 60 FPS sin re-renders en React.
+ * Integra conducción industrial, desplazador lateral (Z/X), auto-nivelación (N),
+ * mástil semitransparente (O), cámara rápida de reversa (R), freno de estacionamiento (K),
+ * asistencias activas SAS/Linde (U), simulación de fallas (J) y aseguramiento de andén (F).
  */
 export function useKeyboardInput(active: boolean) {
   const keysRef = useRef<ControlInputState>({ ...DEFAULT_KEYS });
+  const reverseKeyMetaRef = useRef<{ pressedAtMs: number; wasAlreadyActive: boolean }>({
+    pressedAtMs: 0,
+    wasAlreadyActive: false,
+  });
 
   useEffect(() => {
     if (!active) {
@@ -58,6 +66,28 @@ export function useKeyboardInput(active: boolean) {
       const store = usePlatformStore.getState();
       const code = e.code;
 
+      const inReplay = Boolean(store.replayPlayback?.isActive);
+      const inDebrief = Boolean(store.isDebriefingOpen);
+
+      // En Replay 3D permitimos cambiar cámaras (C / R) pero bloqueamos entradas de conducción
+      if (inReplay) {
+        if (!e.repeat && code === 'KeyC') {
+          e.preventDefault();
+          store.cycleCamera();
+        } else if (!e.repeat && code === 'KeyR') {
+          e.preventDefault();
+          store.setQuickReverseCamera(!store.quickReverseCameraActive);
+        } else if (!e.repeat && code === 'KeyO') {
+          e.preventDefault();
+          store.toggleMastTransparency();
+        }
+        return;
+      }
+
+      if (inDebrief) {
+        return;
+      }
+
       if (!e.repeat) {
         if (code === 'KeyP' || code === 'Escape') {
           e.preventDefault();
@@ -66,7 +96,17 @@ export function useKeyboardInput(active: boolean) {
         }
         if (code === 'KeyI') {
           e.preventDefault();
-          store.toggleInspectionModal();
+          const hasActiveFault = store.activeFault && store.activeFault !== 'NONE';
+          const isStoppedSafe =
+            Math.abs(store.telemetry.rawSpeedMs) < 0.25 &&
+            store.telemetry.forkHeightM <= 0.28 &&
+            Boolean(store.parkingBrakeSet);
+
+          if (hasActiveFault && isStoppedSafe) {
+            store.resolveActiveFaultWithTagout();
+          } else {
+            store.toggleInspectionModal();
+          }
           return;
         }
         if (code === 'KeyM') {
@@ -74,6 +114,7 @@ export function useKeyboardInput(active: boolean) {
           store.toggleMissionSelector();
           return;
         }
+
         if (store.isPaused || store.isInspectionOpen || store.isMissionSelectorOpen) return;
 
         if (code === 'KeyC') {
@@ -101,9 +142,54 @@ export function useKeyboardInput(active: boolean) {
           store.toggleSeatbelt();
           return;
         }
+        if (code === 'KeyN') {
+          e.preventDefault();
+          store.triggerAutoLevelForks(true);
+          return;
+        }
+        if (code === 'KeyO') {
+          e.preventDefault();
+          store.toggleMastTransparency();
+          return;
+        }
+        if (code === 'KeyK') {
+          e.preventDefault();
+          store.toggleParkingBrake();
+          return;
+        }
+        if (code === 'KeyU') {
+          e.preventDefault();
+          store.toggleActiveAssists();
+          return;
+        }
+        if (code === 'KeyJ') {
+          e.preventDefault();
+          store.cycleSimulatedFault();
+          return;
+        }
+        if (code === 'KeyR') {
+          e.preventDefault();
+          keysRef.current.quickReverse = true;
+          reverseKeyMetaRef.current = {
+            pressedAtMs: performance.now(),
+            wasAlreadyActive: Boolean(store.quickReverseCameraActive),
+          };
+          if (!store.quickReverseCameraActive) {
+            store.setQuickReverseCamera(true);
+          }
+          return;
+        }
         if (code === 'KeyF') {
           e.preventDefault();
-          liveWorldState.pendingCoupleToggle = true;
+          if (
+            store.telemetry.nearDockZone &&
+            !store.telemetry.nearbyPalletCanEngage &&
+            !store.telemetry.nearbyBayAligned
+          ) {
+            liveWorldState.pendingDockToggle = true;
+          } else {
+            liveWorldState.pendingCoupleToggle = true;
+          }
           return;
         }
       }
@@ -161,6 +247,7 @@ export function useKeyboardInput(active: boolean) {
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
+      const store = usePlatformStore.getState();
       switch (e.code) {
         case 'KeyW':
           keysRef.current.forward = false;
@@ -203,6 +290,16 @@ export function useKeyboardInput(active: boolean) {
           keysRef.current.horn = false;
           soundEngine.stopHorn();
           break;
+        case 'KeyR': {
+          keysRef.current.quickReverse = false;
+          if (!store.replayPlayback?.isActive && !store.isDebriefingOpen) {
+            const heldDurationMs = performance.now() - reverseKeyMetaRef.current.pressedAtMs;
+            if (reverseKeyMetaRef.current.wasAlreadyActive || heldDurationMs > 240) {
+              store.setQuickReverseCamera(false);
+            }
+          }
+          break;
+        }
       }
     };
 

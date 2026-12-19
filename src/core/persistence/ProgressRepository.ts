@@ -7,6 +7,8 @@ import type {
   ModuleQuizRecord,
   OperatorProfile,
   OshaViolation,
+  ReplayBufferRecord,
+  TelemetrySessionRecord,
 } from '../../types/platform';
 
 class SimProDatabase extends Dexie {
@@ -17,6 +19,8 @@ class SimProDatabase extends Dexie {
   missions!: Table<MissionProgressRecord, string>;
   profile!: Table<OperatorProfile, string>;
   finalExams!: Table<FinalExamRecord, number>;
+  telemetrySessions!: Table<TelemetrySessionRecord, number>;
+  replayBuffers!: Table<ReplayBufferRecord, string>;
 
   constructor() {
     super('SimProMontacargasDB');
@@ -41,6 +45,18 @@ class SimProDatabase extends Dexie {
       missions: 'missionId, completed, bestScore, completedAt',
       profile: 'id, updatedAt',
       finalExams: '++id, scorePercent, passed, completedAt',
+    });
+    this.version(4).stores({
+      lessons: 'lessonId, completed, completedAt',
+      quizzes: 'moduleId, bestScorePercent, lastAttemptAt',
+      inspections: '++id, equipmentType, completedAt, passed',
+      violations: 'id, code, severity, timestamp',
+      missions: 'missionId, completed, bestScore, completedAt',
+      profile: 'id, updatedAt',
+      finalExams: '++id, scorePercent, passed, completedAt',
+      telemetrySessions:
+        '++id, sessionUid, missionId, completedAt, compositeScore, hadFatalError',
+      replayBuffers: 'sessionId, createdAt',
     });
   }
 }
@@ -152,6 +168,32 @@ export const ProgressRepository = {
     return db.violations.orderBy('timestamp').reverse().limit(limit).toArray();
   },
 
+  async saveTelemetrySession(
+    session: Omit<TelemetrySessionRecord, 'id'>
+  ): Promise<TelemetrySessionRecord> {
+    const cleanRecord: Omit<TelemetrySessionRecord, 'id'> = { ...session };
+    const id = await db.telemetrySessions.add(cleanRecord as TelemetrySessionRecord);
+    return { ...cleanRecord, id };
+  },
+
+  async loadRecentTelemetrySessions(limit = 20): Promise<TelemetrySessionRecord[]> {
+    return db.telemetrySessions.orderBy('completedAt').reverse().limit(limit).toArray();
+  },
+
+  async saveReplayBuffer(buffer: ReplayBufferRecord): Promise<void> {
+    await db.replayBuffers.put(buffer);
+    const allOrdered = await db.replayBuffers.orderBy('createdAt').reverse().toArray();
+    if (allOrdered.length > 10) {
+      const staleIds = allOrdered.slice(10).map((item) => item.sessionId);
+      await db.replayBuffers.bulkDelete(staleIds);
+    }
+  },
+
+  async loadReplayBuffer(sessionId: string): Promise<ReplayBufferRecord | null> {
+    const found = await db.replayBuffers.get(sessionId);
+    return found ?? null;
+  },
+
   async clearAllProgress(): Promise<void> {
     await Promise.all([
       db.lessons.clear(),
@@ -160,6 +202,8 @@ export const ProgressRepository = {
       db.violations.clear(),
       db.missions.clear(),
       db.finalExams.clear(),
+      db.telemetrySessions.clear(),
+      db.replayBuffers.clear(),
     ]);
   },
 };
